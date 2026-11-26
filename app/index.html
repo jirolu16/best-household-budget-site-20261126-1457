@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pocket Table — one household budget, on one table</title>
+<meta name="description" content="Pocket Table: plan the month with a 50/30/20 planner, track expenses, grow savings goals and compare snowball vs avalanche debt payoff. All in the browser, nothing leaves your device.">
+<link rel="stylesheet" href="style.css">
+<script type="module" src="main.js"></script>
+</head>
+<body>
+<header class="topbar">
+  <div class="wrap topbar-row">
+    <a class="logo" href="#/">Pocket Table</a>
+    <nav class="tabs" aria-label="Budget tools">
+      <a href="#/" data-tab="dashboard">Dashboard</a>
+      <a href="#/planner" data-tab="planner">Planner</a>
+      <a href="#/tracker" data-tab="tracker">Expenses</a>
+      <a href="#/goals" data-tab="goals">Goals</a>
+      <a href="#/debts" data-tab="debts">Debts</a>
+    </nav>
+    <button id="reset-demo" type="button" class="btn btn-outline-light" title="Restore the demo household">Reset demo</button>
+  </div>
+</header>
+<main id="app" class="wrap"></main>
+<footer class="bottombar">
+  <div class="wrap">
+    <p>Pocket Table is a single-page app in plain HTML, CSS and vanilla JavaScript. Your budget lives only in this browser's localStorage; nothing is sent anywhere.</p>
+  </div>
+</footer>
+</body>
+</html>
