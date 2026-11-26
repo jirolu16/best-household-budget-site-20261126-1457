@@ -1,36 +1,56 @@
-// A working best-site-01 entry (Node 22, standard library only): the site is this directory's app/ folder, plain
-// static files a browser opens at app/index.html (ES modules, CSS, no build step), its content held in its own files:
-// nothing it runs, styles or shows loads over the network. The program hands it in: it copies app/ and screenshots/
-// from beside this file to /output and writes /output/dossier.json, the summary the judge reads (your screenshots, the
-// first load's files and bytes, and your source), with the vendored make.fun library. Leave vendor/makefun-frontend.ts
-// as it is: the scorer requires dossier.json to be byte for byte what its own copy writes.
-//
-// A starting point, not a winner: a plain recipe collection, a list of recipes and a page for each. Build the site the
-// brief asks for in app/ (its content, ease of use, a phone layout, its look), put 3 or 4 PNG or JPEG screenshots of
-// it running in screenshots/ (the first by name is the cover; one may be a 390 x 844 phone view; shots.json says which
-// views this starter's were taken of), and run it.
-//
-// Serve it locally with `node serve.ts`, then open http://localhost:8080.
-// Outside the grader's container, MAKEFUN_OUTPUT_DIR stands in for /output:
-//   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
-
-import { cpSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+// Pocket Table's handover script: `node main.ts` packages this entry
+// for the judge. The static site in app/ (plain files, no build step of
+// their own) and the pictures in screenshots/ are copied into the output
+// directory, and a dossier.json describing the bundle is generated there
+// with the vendored make.fun library. The output directory comes from
+// the MAKEFUN_OUTPUT_DIR variable when it is set, and else is /output.
+import { copyFileSync, existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildDossier } from './vendor/makefun-frontend.ts';
+import { buildDossier as assembleDossier } from './vendor/makefun-frontend.ts';
 
-const here = fileURLToPath(new URL('.', import.meta.url));
-const out = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
+// The folder this script lives in; app/ and screenshots/ sit beside it.
+const entryDir: string = dirname(fileURLToPath(import.meta.url));
+// Where the finished bundle is delivered.
+const outputDir: string = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 
-mkdirSync(out, { recursive: true });
-cpSync(join(here, 'app'), join(out, 'app'), { recursive: true });
-mkdirSync(join(out, 'screenshots'), { recursive: true });
-if (existsSync(join(here, 'screenshots'))) cpSync(join(here, 'screenshots'), join(out, 'screenshots'), { recursive: true });
+// Create a directory, along with any parents it is missing.
+function ensureDir(path: string): void {
+  mkdirSync(path, { recursive: true });
+}
 
-// The scorer's own caps (reference/gate.json): only text_max_bytes shapes the bytes; the others refuse an entry the
-// scorer would refuse (more than 4 screenshots or one over 256 KiB; more than 993 files and directories in app/ or
-// 16 MiB of app files: app/ counts beside /output's own 1000-entry cap, its screenshots/ and dossier.json).
-writeFileSync(
-  join(out, 'dossier.json'),
-  buildDossier(out, { text_max_bytes: 163840, screenshots: { max: 4, max_bytes: 262144 }, app_max_files: 993, app_max_bytes: 16777216 }),
-);
+// Copy a folder and everything inside it, one entry at a time.
+function copyTree(from: string, to: string): void {
+  ensureDir(to);
+  for (const name of readdirSync(from)) {
+    const source = join(from, name);
+    const target = join(to, name);
+    if (statSync(source).isDirectory()) copyTree(source, target);
+    else copyFileSync(source, target);
+  }
+}
+
+// The limits the dossier is built under: how much text it may quote,
+// how many screenshots it may carry and how large each one may be, and
+// how big the app folder may grow before an entry is refused.
+const dossierCaps = {
+  text_max_bytes: 163840,
+  screenshots: { max: 4, max_bytes: 262144 },
+  app_max_files: 993,
+  app_max_bytes: 16777216,
+};
+
+// Hand the entry in: app first, then the screenshots when the entry has
+// any (their folder is created either way), and the dossier last.
+function main(): void {
+  ensureDir(outputDir);
+  copyTree(join(entryDir, 'app'), join(outputDir, 'app'));
+  const shotsTarget = join(outputDir, 'screenshots');
+  ensureDir(shotsTarget);
+  const shotsSource = join(entryDir, 'screenshots');
+  if (existsSync(shotsSource)) copyTree(shotsSource, shotsTarget);
+  const dossier = assembleDossier(outputDir, dossierCaps);
+  writeFileSync(join(outputDir, 'dossier.json'), dossier);
+  console.log(`Pocket Table handed in: app/ and screenshots/ copied to ${outputDir}, dossier.json written (${dossier.length} bytes).`);
+}
+main();
