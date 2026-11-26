@@ -1,224 +1,336 @@
-// Pocket Table — data layer.
-//
-// One plain object holds the whole household budget and is saved as JSON
-// in localStorage under a single key. Every tool on the site (dashboard,
-// planner, tracker, goals, debts) reads and writes that one object, so
-// the numbers can never disagree with each other.
-//
-// On first visit the demo household below is loaded. "Reset demo" in the
-// header restores it at any time.
+// Pocket Table - data layer.
+// Everything the app knows lives in one plain state object. This file
+// owns the demo seed, localStorage persistence, and the shared helpers
+// (money formatting, dates, escaping, totals, the debt simulator) that
+// the views and the controller rely on.
 
-export const STORAGE_KEY = 'pocket-table-v2';
+const PT_KEY = 'pocket-table-v1';
 
-// The three buckets of the 50/30/20 rule. Every category belongs to one.
-export const GROUPS = {
-  needs: { label: 'Needs', target: 50, color: '#276a3f' },
-  wants: { label: 'Wants', target: 30, color: '#33597e' },
-  savings: { label: 'Savings', target: 20, color: '#a86f14' },
+// Every category belongs to exactly one money type. The tracker form
+// derives a transaction's type from its category through this table,
+// which keeps the 50/30/20 planner maths consistent everywhere.
+const PT_TYPES = {
+  'Salary': 'income',
+  'Rent': 'need',
+  'Groceries': 'need',
+  'Utilities': 'need',
+  'Transport': 'need',
+  'Insurance': 'need',
+  'Health': 'need',
+  'Dining Out': 'want',
+  'Streaming': 'want',
+  'Shopping': 'want',
+  'Fun': 'want',
+  'Emergency Fund': 'saving',
+  'Bali Trip': 'saving',
+  'Investments': 'saving'
 };
 
-export const CATEGORIES = [
-  { name: 'Housing', group: 'needs', color: '#276a3f' },
-  { name: 'Groceries', group: 'needs', color: '#4a9159' },
-  { name: 'Transport', group: 'needs', color: '#6fae7d' },
-  { name: 'Utilities', group: 'needs', color: '#95c29e' },
-  { name: 'Health', group: 'needs', color: '#b5d2ba' },
-  { name: 'Debt payments', group: 'needs', color: '#1c4d2c' },
-  { name: 'Dining', group: 'wants', color: '#33597e' },
-  { name: 'Entertainment', group: 'wants', color: '#5d86a6' },
-  { name: 'Shopping', group: 'wants', color: '#8aabc0' },
-  { name: 'Subscriptions', group: 'wants', color: '#aec4d3' },
-  { name: 'Savings', group: 'savings', color: '#a86f14' },
-  { name: 'Other', group: 'wants', color: '#8f867c' },
-];
-
-export function groupOfCategory(name) {
-  const hit = CATEGORIES.find((c) => c.name === name);
-  return hit ? hit.group : 'wants';
-}
-
-export function colorOfCategory(name) {
-  const hit = CATEGORIES.find((c) => c.name === name);
-  return hit ? hit.color : '#8f867c';
-}
-
-// ---- formatting and dates -----------------------------------------------
-
-export function uid() {
-  return `tx-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e6).toString(36)}`;
-}
-
-export function usd(n) {
-  const v = Number(n) || 0;
-  const sign = v < 0 ? '-' : '';
-  return `${sign}$${Math.abs(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-}
-
-export function thisMonthKey() {
+// Seed dates are generated relative to "now" so the demo always shows
+// a household part-way through the current month. Day numbers are
+// clamped to the real length of the month (February stops at 28/29).
+function ptDay(dayNum) {
   const now = new Date();
-  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  const last = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
+  const d = Math.min(dayNum, last);
+  const dt = new Date(now.getFullYear(), now.getMonth(), d);
+  return dt.toISOString().slice(0, 10);
 }
 
-export function monthName(key) {
-  const [y, m] = key.split('-').map(Number);
-  return new Date(y, m - 1, 1).toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
+function ptTodayISO() {
+  return new Date().toISOString().slice(0, 10);
 }
 
-export function daysRemaining() {
-  const now = new Date();
-  const lastDay = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
-  return Math.max(0, lastDay - now.getDate());
+let ptIdCounter = 0;
+function ptId() {
+  ptIdCounter += 1;
+  return 'tx-' + Date.now().toString(36) + '-' + ptIdCounter;
 }
 
-// Whole months until a goal is reached at a fixed monthly contribution.
-export function monthsUntil(target, saved, monthly) {
-  if (saved >= target) return 0;
-  if (monthly <= 0) return null;
-  return Math.ceil((target - saved) / monthly);
-}
-
-export function etaText(months) {
-  if (months === null) return 'add a monthly amount to see when';
-  if (months === 0) return 'reached';
-  const d = new Date();
-  d.setMonth(d.getMonth() + months);
-  return d.toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
-}
-
-// ---- persistence --------------------------------------------------------
-
-export function readState() {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? parsed : null;
-  } catch {
-    return null;
-  }
-}
-
-export function writeState(state) {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-}
-
-export function loadOrDemo() {
-  const saved = readState();
-  if (saved) return saved;
-  const fresh = demoHousehold();
-  writeState(fresh);
-  return fresh;
-}
-
-// ---- the demo household -------------------------------------------------
-//
-// Dates are built from the current month, so the demo always reads as a
-// lived-in month whenever the site is first opened. The Rivera household:
-// two incomes, a flat, a credit card and a personal loan.
-
-export function demoHousehold() {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, '0');
-  const day = (n) => `${y}-${m}-${String(n).padStart(2, '0')}`;
-  const t = (n, what, category, amount) => ({ id: uid(), date: day(n), desc: what, category, amount });
-
+// Build one seed transaction. The type is looked up from the category
+// so the seed can never disagree with the planner's grouping.
+function ptTx(id, day, label, category, amount) {
   return {
-    income: 4650,
-    plans: { needs: 2350, wants: 1050, savings: 800 },
-    extra: 120,
-    transactions: [
-      t(1, 'Rent — Willow Court flat', 'Housing', 1320),
-      t(2, 'Weekly shop — GreenGrocer', 'Groceries', 172.5),
-      t(3, 'Train monthly pass', 'Transport', 58),
-      t(4, 'Electric + gas bill', 'Utilities', 104.2),
-      t(5, 'Friday takeaway', 'Dining', 31.8),
-      t(6, 'Movie night', 'Entertainment', 27),
-      t(7, 'Dentist check-up', 'Health', 45),
-      t(8, 'Weekly shop — GreenGrocer', 'Groceries', 158.9),
-      t(9, 'Petrol', 'Transport', 41.75),
-      t(10, 'Broadband bill', 'Utilities', 49.99),
-      t(11, 'Birthday gift for Mum', 'Shopping', 42.5),
-      t(12, 'Music streaming', 'Subscriptions', 11.99),
-      t(13, 'Transfer to emergency fund', 'Savings', 350),
-      t(14, 'School lunch money', 'Other', 22),
-      t(15, 'Weekly shop — GreenGrocer', 'Groceries', 149.6),
-      t(16, 'Credit card payment', 'Debt payments', 60),
-      t(17, 'Personal loan payment', 'Debt payments', 145),
-      t(18, 'Coffee and cake', 'Dining', 14.25),
-      t(19, 'New school shoes', 'Shopping', 64.99),
-      t(20, 'Water bill', 'Utilities', 38.4),
-    ],
-    goals: [
-      { id: uid(), name: 'Emergency fund', target: 8000, saved: 3150, monthly: 350 },
-      { id: uid(), name: 'New family car', target: 6000, saved: 1800, monthly: 250 },
-    ],
-    debts: [
-      { id: uid(), name: 'Credit card', balance: 2400, apr: 22.99, min: 60 },
-      { id: uid(), name: 'Personal loan', balance: 5600, apr: 9.5, min: 145 },
-    ],
+    id: id,
+    date: ptDay(day),
+    label: label,
+    category: category,
+    type: PT_TYPES[category],
+    amount: amount
   };
 }
 
-// ---- month totals -------------------------------------------------------
+// The demo household: the Alvarez family, $5,200 take-home pay, a plan
+// that fits under that income, two savings goals and three debts.
+function ptSeed() {
+  const transactions = [
+    ptTx('seed-01', 1, 'Paycheck - Alvarez Consulting', 'Salary', 5200),
+    ptTx('seed-02', 2, 'Rent payment', 'Rent', 1450),
+    ptTx('seed-03', 3, 'SuperMart weekly shop', 'Groceries', 186.40),
+    ptTx('seed-04', 4, 'Electric bill', 'Utilities', 96.20),
+    ptTx('seed-05', 5, 'Metro card top-up', 'Transport', 60),
+    ptTx('seed-06', 5, 'Transfer to emergency fund', 'Emergency Fund', 300),
+    ptTx('seed-07', 6, 'Streaming bundle (video + music)', 'Streaming', 27.99),
+    ptTx('seed-08', 7, 'Water bill', 'Utilities', 48.60),
+    ptTx('seed-09', 8, 'Farmers market run', 'Groceries', 74.25),
+    ptTx('seed-10', 9, 'Car insurance premium', 'Insurance', 185),
+    ptTx('seed-11', 10, "Dinner at Luna's", 'Dining Out', 82.50),
+    ptTx('seed-12', 11, 'Gas refill', 'Transport', 52.30),
+    ptTx('seed-13', 12, 'Transfer to Bali trip fund', 'Bali Trip', 180),
+    ptTx('seed-14', 13, 'SuperMart weekly shop', 'Groceries', 172.85),
+    ptTx('seed-15', 14, 'New running shoes', 'Shopping', 119.99),
+    ptTx('seed-16', 15, 'Internet bill', 'Utilities', 59.99),
+    ptTx('seed-17', 16, 'Coffee with friends', 'Dining Out', 24.75),
+    ptTx('seed-18', 17, 'Pharmacy run', 'Health', 32.40),
+    ptTx('seed-19', 18, 'Movie night tickets', 'Fun', 36),
+    ptTx('seed-20', 19, 'Grocery top-up', 'Groceries', 58.10),
+    ptTx('seed-21', 20, 'Bookstore haul', 'Shopping', 64.20),
+    ptTx('seed-22', 21, 'Transfer to investments', 'Investments', 250)
+  ];
 
-export function transactionsInMonth(state, key) {
-  const want = key || thisMonthKey();
-  return state.transactions.filter((tx) => tx.date.slice(0, 7) === want);
+  return {
+    household: 'The Alvarez Family',
+    income: 5200,
+    plan: {
+      'Rent': 1450,
+      'Groceries': 700,
+      'Utilities': 230,
+      'Transport': 260,
+      'Insurance': 190,
+      'Health': 90,
+      'Dining Out': 320,
+      'Streaming': 45,
+      'Shopping': 420,
+      'Fun': 150,
+      'Emergency Fund': 300,
+      'Bali Trip': 180,
+      'Investments': 250
+    },
+    transactions: transactions,
+    goals: [
+      { id: 'goal-emergency', name: 'Emergency fund', target: 10000, saved: 4200, monthly: 300 },
+      { id: 'goal-bali', name: 'Bali trip', target: 3500, saved: 950, monthly: 180 }
+    ],
+    debts: [
+      { id: 'debt-card', name: 'Credit card', balance: 2400, apr: 22, minimum: 65 },
+      { id: 'debt-loan', name: 'Personal loan', balance: 5800, apr: 11, minimum: 140 },
+      { id: 'debt-store', name: 'Store card', balance: 750, apr: 26, minimum: 35 }
+    ],
+    extraPayment: 250
+  };
 }
 
-export function spentInMonth(state, key) {
-  return transactionsInMonth(state, key).reduce((sum, tx) => sum + Number(tx.amount || 0), 0);
-}
+// ---------------------------------------------------------------------
+// Persistence. The whole state is stored as one JSON blob. Loading is
+// defensive: a missing or corrupt blob simply reseeds the demo, so the
+// app can never boot into a broken blank page.
+// ---------------------------------------------------------------------
 
-export function spentInGroup(state, group, key) {
-  return transactionsInMonth(state, key)
-    .filter((tx) => groupOfCategory(tx.category) === group)
-    .reduce((sum, tx) => sum + Number(tx.amount || 0), 0);
-}
-
-// ---- debt payoff simulation ---------------------------------------------
-//
-// Month by month: interest accrues on each balance, every debt gets its
-// minimum, then the leftover pool (the extra payment plus minimums freed
-// as debts are cleared) goes to the priority debt. Snowball attacks the
-// smallest balance first; avalanche attacks the highest APR first.
-// Returns months to debt-free, total interest, and the total balance at
-// the start of every month for the chart.
-
-export function simulate(debts, extra, strategy) {
-  const ordered = [...debts].sort((a, b) =>
-    strategy === 'snowball' ? a.balance - b.balance : b.apr - a.apr,
-  );
-  const rows = ordered.map((d) => ({ ...d }));
-  const series = [rows.reduce((s, d) => s + d.balance, 0)];
-  let interestPaid = 0;
-  let months = 0;
-  const extraPay = Math.max(0, Number(extra) || 0);
-
-  while (rows.some((d) => d.balance > 0.005) && months < 600) {
-    months += 1;
-    for (const d of rows) {
-      if (d.balance <= 0) continue;
-      const interest = (d.balance * d.apr) / 100 / 12;
-      d.balance += interest;
-      interestPaid += interest;
-    }
-    let pool = extraPay;
-    for (const d of rows) {
-      if (d.balance <= 0) continue;
-      const pay = Math.min(d.balance, d.min);
-      d.balance -= pay;
-      pool += d.min - pay;
-    }
-    for (const d of rows) {
-      if (pool <= 0) break;
-      if (d.balance <= 0) continue;
-      const pay = Math.min(d.balance, pool);
-      d.balance -= pay;
-      pool -= pay;
-    }
-    series.push(rows.reduce((s, d) => s + Math.max(0, d.balance), 0));
+function ptSave(state) {
+  try {
+    localStorage.setItem(PT_KEY, JSON.stringify(state));
+  } catch (err) {
+    // Storage can be unavailable (private mode, quota). The app keeps
+    // running with the in-memory copy for this session.
   }
-  return { months, interest: interestPaid, series };
+}
+
+function ptLoad() {
+  try {
+    const raw = localStorage.getItem(PT_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && Array.isArray(parsed.transactions) && parsed.plan) {
+        return parsed;
+      }
+    }
+  } catch (err) {
+    // Fall through to a fresh seed below.
+  }
+  const fresh = ptSeed();
+  ptSave(fresh);
+  return fresh;
+}
+
+function ptReset() {
+  const fresh = ptSeed();
+  ptSave(fresh);
+  return fresh;
+}
+
+// ---------------------------------------------------------------------
+// Small shared helpers.
+// ---------------------------------------------------------------------
+
+function fmtMoney(n) {
+  return Number(n).toLocaleString('en-US', {
+    style: 'currency',
+    currency: 'USD',
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2
+  });
+}
+
+// Escape anything a user typed before it goes into HTML.
+function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+    return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+  });
+}
+
+function ptIsThisMonth(iso) {
+  const now = new Date();
+  const d = new Date(iso + 'T12:00:00');
+  return d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth();
+}
+
+function ptMonthTransactions(state) {
+  return state.transactions.filter(function (t) { return ptIsThisMonth(t.date); });
+}
+
+// Sum amounts for one type within a list of transactions.
+function ptSumByType(list, type) {
+  return list.reduce(function (acc, t) {
+    return t.type === type ? acc + t.amount : acc;
+  }, 0);
+}
+
+// Map of category -> amount actually spent/saved this month.
+function ptActualByCategory(state) {
+  const out = {};
+  ptMonthTransactions(state).forEach(function (t) {
+    if (t.type === 'income') return;
+    out[t.category] = (out[t.category] || 0) + t.amount;
+  });
+  return out;
+}
+
+// Planned total for a set of categories (used by the planner groups).
+function ptPlannedFor(state, categories) {
+  return categories.reduce(function (acc, c) {
+    return acc + (state.plan[c] || 0);
+  }, 0);
+}
+
+// Whole weeks left in the current month, counting the current partial
+// week, and never dropping below one.
+function ptWeeksLeft() {
+  const now = new Date();
+  const lastDay = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
+  const daysLeft = lastDay - now.getDate() + 1;
+  return Math.max(1, Math.ceil(daysLeft / 7));
+}
+
+// Month name a goal lands in if it keeps its monthly contribution.
+function ptGoalETA(goal) {
+  const remaining = Math.max(0, goal.target - goal.saved);
+  if (remaining === 0) return 'Fully funded';
+  if (goal.monthly <= 0) return 'No monthly amount set';
+  const months = Math.ceil(remaining / goal.monthly);
+  const eta = new Date();
+  eta.setMonth(eta.getMonth() + months);
+  const name = eta.toLocaleString('en-US', { month: 'long', year: 'numeric' });
+  return name + ' (' + months + ' mo)';
+}
+
+// ---------------------------------------------------------------------
+// Debt payoff simulator. The household pays every minimum each month
+// plus a fixed extra amount. The extra (and any minimum freed when a
+// debt dies) is aimed at one target debt: the smallest balance for
+// "snowball", the highest APR for "avalanche". Interest accrues
+// monthly at APR/12 on the balance carried into the month.
+// ---------------------------------------------------------------------
+
+function ptSimulate(debts, extra, strategy) {
+  const work = debts.map(function (d) {
+    return {
+      name: d.name,
+      balance: d.balance,
+      apr: d.apr,
+      minimum: d.minimum
+    };
+  });
+  const monthlyBudget = debts.reduce(function (acc, d) {
+    return acc + d.minimum;
+  }, 0) + extra;
+
+  const startTotal = work.reduce(function (acc, d) { return acc + d.balance; }, 0);
+  const series = [startTotal];
+  let totalInterest = 0;
+  let months = 0;
+  const MAX_MONTHS = 600;
+
+  function totalBalance() {
+    return work.reduce(function (acc, d) { return acc + d.balance; }, 0);
+  }
+
+  function pickTarget() {
+    const active = work.filter(function (d) { return d.balance > 0.005; });
+    if (active.length === 0) return null;
+    if (strategy === 'snowball') {
+      active.sort(function (a, b) { return a.balance - b.balance; });
+    } else {
+      active.sort(function (a, b) { return b.apr - a.apr; });
+    }
+    return active[0];
+  }
+
+  while (totalBalance() > 0.005 && months < MAX_MONTHS) {
+    months += 1;
+    let budget = monthlyBudget;
+
+    // 1) Interest lands first, on every balance still open.
+    work.forEach(function (d) {
+      if (d.balance > 0) {
+        const interest = d.balance * (d.apr / 100 / 12);
+        d.balance += interest;
+        totalInterest += interest;
+      }
+    });
+
+    // 2) Every open debt gets its minimum (or its full balance when
+    //    the balance is smaller than the minimum).
+    work.forEach(function (d) {
+      if (d.balance > 0 && budget > 0) {
+        const pay = Math.min(d.minimum, d.balance, budget);
+        d.balance -= pay;
+        budget -= pay;
+      }
+    });
+
+    // 3) Whatever budget is left attacks the target debt; when the
+    //    target dies mid-month the leftover cascades to the next one.
+    let guard = 0;
+    while (budget > 0.005 && guard < 50) {
+      guard += 1;
+      const target = pickTarget();
+      if (!target) break;
+      const pay = Math.min(target.balance, budget);
+      target.balance -= pay;
+      budget -= pay;
+    }
+
+    series.push(Math.max(0, totalBalance()));
+  }
+
+  return {
+    months: months,
+    totalInterest: totalInterest,
+    series: series
+  };
+}
+
+// Run both strategies and describe which one wins.
+function ptCompareDebts(state) {
+  const snowball = ptSimulate(state.debts, state.extraPayment, 'snowball');
+  const avalanche = ptSimulate(state.debts, state.extraPayment, 'avalanche');
+  let winner = 'tie';
+  if (avalanche.totalInterest < snowball.totalInterest - 0.005) winner = 'avalanche';
+  if (snowball.totalInterest < avalanche.totalInterest - 0.005) winner = 'snowball';
+  return {
+    snowball: snowball,
+    avalanche: avalanche,
+    winner: winner,
+    saved: Math.abs(snowball.totalInterest - avalanche.totalInterest)
+  };
 }

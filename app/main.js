@@ -1,207 +1,191 @@
-// Pocket Table — router and wiring.
-//
-// Routes (hash-based, no build step):
-//   #/          dashboard — income, planned vs actual, remaining, safe to spend
-//   #/planner   50/30/20 planner
-//   #/tracker   expense tracker
-//   #/goals     savings goals
-//   #/debts     debt payoff, snowball vs avalanche
-//
-// window.__shotReady is false while a page is rendering and true once it
-// is on screen, so a screenshot script knows when to capture.
+// Pocket Table - controller.
+// Owns the single state object, the hash router, and every event
+// handler. Views render pure HTML from state; this file swaps that
+// HTML into the page and then attaches the behaviour each view needs.
 
-import { STORAGE_KEY, demoHousehold, loadOrDemo, uid, writeState } from './data.js';
-import { dashboard, debts, goals, notFound, planner, tracker } from './views.js';
+let ptState = ptLoad();
 
-const app = document.getElementById('app');
-let state = loadOrDemo();
-let txFilter = 'all';
-let editingTx = null;
+// Tracker UI state lives outside the persisted state on purpose: the
+// active filters and the row being edited are session details, not
+// household data.
+const ptFilters = { category: 'all', type: 'all' };
+let ptEditingId = null;
 
-const PAGE_TITLES = {
-  dashboard: 'Pocket Table — one household budget, on one table',
-  planner: '50/30/20 planner | Pocket Table',
-  tracker: 'Expense tracker | Pocket Table',
-  goals: 'Savings goals | Pocket Table',
-  debts: 'Debt payoff | Pocket Table',
+const PT_ROUTES = {
+  '#/': 'dashboard',
+  '#/planner': 'planner',
+  '#/tracker': 'tracker',
+  '#/goals': 'goals',
+  '#/debts': 'debts'
 };
 
-function route() {
-  const hash = location.hash || '#/';
-  if (hash.startsWith('#/planner')) return 'planner';
-  if (hash.startsWith('#/tracker')) return 'tracker';
-  if (hash.startsWith('#/goals')) return 'goals';
-  if (hash.startsWith('#/debts')) return 'debts';
-  return 'dashboard';
+function ptCurrentRoute() {
+  const hash = window.location.hash || '#/';
+  return PT_ROUTES[hash] || 'dashboard';
 }
 
-function render(keepScroll = false) {
-  window.__shotReady = false;
-  const page = route();
-  document.title = PAGE_TITLES[page];
-  if (page === 'tracker') app.innerHTML = tracker(state, txFilter, editingTx);
-  else if (page === 'planner') app.innerHTML = planner(state);
-  else if (page === 'goals') app.innerHTML = goals(state);
-  else if (page === 'debts') app.innerHTML = debts(state);
-  else if (page === 'dashboard') app.innerHTML = dashboard(state);
-  else app.innerHTML = notFound();
-  document.querySelectorAll('.tabs a').forEach((a) => {
-    a.classList.toggle('active', a.dataset.tab === page);
-  });
-  if (!keepScroll) window.scrollTo(0, 0);
-  window.__shotReady = true;
-}
-
-function persist() {
-  writeState(state);
-}
-
-function asNumber(value, fallback = 0) {
-  const n = Number(value);
-  return Number.isFinite(n) ? n : fallback;
-}
-
-document.getElementById('reset-demo').addEventListener('click', () => {
-  if (!window.confirm('Restore the demo household? Your current budget will be replaced.')) return;
-  localStorage.removeItem(STORAGE_KEY);
-  state = demoHousehold();
-  persist();
-  txFilter = 'all';
-  editingTx = null;
-  render();
-});
-
-window.addEventListener('hashchange', () => {
-  editingTx = null;
-  render();
-});
-
-// ---- form submits ---------------------------------------------------------
-
-document.addEventListener('submit', (event) => {
-  const form = event.target;
-  if (!(form instanceof HTMLFormElement)) return;
-  event.preventDefault();
-
-  if (form.id === 'tx-form') {
-    const date = form.querySelector('#tx-date').value;
-    const desc = form.querySelector('#tx-desc').value.trim();
-    const category = form.querySelector('#tx-cat').value;
-    const amount = asNumber(form.querySelector('#tx-amount').value, NaN);
-    if (!date || !desc || !amount || amount <= 0) return;
-    const editing = form.dataset.editing;
-    if (editing) {
-      const row = state.transactions.find((tx) => tx.id === editing);
-      if (row) Object.assign(row, { date, desc, category, amount });
-      editingTx = null;
+// Highlight the nav link for the route currently on screen.
+function ptPaintNav(route) {
+  document.querySelectorAll('.nav a').forEach(function (a) {
+    const target = PT_ROUTES[a.getAttribute('href')] || '';
+    if (target === route) {
+      a.classList.add('active');
     } else {
-      state.transactions.push({ id: uid(), date, desc, category, amount });
+      a.classList.remove('active');
     }
-    persist();
-    render(true);
-    return;
+  });
+}
+
+// Render the current route into the main element. After the HTML is
+// in place, route-specific wiring runs (only the tracker has any).
+function ptRender() {
+  const route = ptCurrentRoute();
+  const app = document.getElementById('app');
+  let html = '';
+
+  if (route === 'dashboard') html = viewDashboard(ptState);
+  else if (route === 'planner') html = viewPlanner(ptState);
+  else if (route === 'goals') html = viewGoals(ptState);
+  else if (route === 'debts') html = viewDebts(ptState);
+  else if (route === 'tracker') {
+    const editing = ptEditingId
+      ? ptState.transactions.find(function (t) { return t.id === ptEditingId; }) || null
+      : null;
+    html = viewTracker(ptState, ptFilters, editing);
   }
 
-  if (form.id === 'goal-form') {
-    const name = form.querySelector('#goal-name').value.trim();
-    const target = asNumber(form.querySelector('#goal-target').value, NaN);
-    const saved = Math.max(0, asNumber(form.querySelector('#goal-saved-new').value));
-    const monthly = Math.max(0, asNumber(form.querySelector('#goal-monthly-new').value));
-    if (!name || !target || target <= 0) return;
-    state.goals.push({ id: uid(), name, target, saved, monthly });
-    persist();
-    render(true);
-    return;
-  }
+  app.innerHTML = html;
+  ptPaintNav(route);
+  if (route === 'tracker') ptWireTracker();
+}
 
-  if (form.id === 'debt-form') {
-    const name = form.querySelector('#debt-name').value.trim();
-    const balance = asNumber(form.querySelector('#debt-balance').value, NaN);
-    const apr = Math.max(0, asNumber(form.querySelector('#debt-apr').value));
-    const min = Math.max(0, asNumber(form.querySelector('#debt-min').value));
-    if (!name || !balance || balance <= 0) return;
-    state.debts.push({ id: uid(), name, balance, apr, min });
-    persist();
-    render(true);
-  }
-});
+// ---------------------------------------------------------------------
+// Tracker wiring: the add/edit form, the two filters, and the
+// edit/delete buttons inside the table. Everything mutates ptState,
+// saves it, and re-renders so the screen always reflects storage.
+// ---------------------------------------------------------------------
 
-// ---- button clicks ----------------------------------------------------------
-
-document.addEventListener('click', (event) => {
-  const button = event.target.closest('[data-action]');
-  if (!button) return;
-  const action = button.dataset.action;
-  const id = button.dataset.id;
-
-  if (action === 'save-planner') {
-    state.income = Math.max(0, asNumber(document.getElementById('income-input').value));
-    document.querySelectorAll('[data-plan]').forEach((input) => {
-      state.plans[input.dataset.plan] = Math.max(0, asNumber(input.value));
+function ptWireTracker() {
+  const form = document.getElementById('tx-form');
+  if (form) {
+    form.addEventListener('submit', function (ev) {
+      ev.preventDefault();
+      ptHandleTxSubmit(form);
     });
-    persist();
-    render(true);
+  }
+
+  const cancelBtn = document.getElementById('cancel-edit');
+  if (cancelBtn) {
+    cancelBtn.addEventListener('click', function () {
+      ptEditingId = null;
+      ptRender();
+    });
+  }
+
+  const catSel = document.getElementById('filter-category');
+  if (catSel) {
+    catSel.addEventListener('change', function () {
+      ptFilters.category = catSel.value;
+      ptRender();
+    });
+  }
+  const typeSel = document.getElementById('filter-type');
+  if (typeSel) {
+    typeSel.addEventListener('change', function () {
+      ptFilters.type = typeSel.value;
+      ptRender();
+    });
+  }
+
+  document.querySelectorAll('[data-edit]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      ptEditingId = btn.getAttribute('data-edit');
+      ptRender();
+      const labelInput = document.querySelector('#tx-form input[name="label"]');
+      if (labelInput) labelInput.focus();
+    });
+  });
+
+  document.querySelectorAll('[data-del]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      const id = btn.getAttribute('data-del');
+      const tx = ptState.transactions.find(function (t) { return t.id === id; });
+      const name = tx ? tx.label : 'this transaction';
+      if (window.confirm('Delete "' + name + '"?')) {
+        ptState.transactions = ptState.transactions.filter(function (t) {
+          return t.id !== id;
+        });
+        if (ptEditingId === id) ptEditingId = null;
+        ptSave(ptState);
+        ptRender();
+      }
+    });
+  });
+}
+
+// Read the form, validate lightly, and either update the row being
+// edited or append a brand-new transaction.
+function ptHandleTxSubmit(form) {
+  const data = new FormData(form);
+  const label = String(data.get('label') || '').trim();
+  const category = String(data.get('category') || 'Groceries');
+  const date = String(data.get('date') || ptTodayISO());
+  const amount = parseFloat(String(data.get('amount') || '0'));
+
+  if (!label) {
+    window.alert('Please give the transaction a label.');
+    return;
+  }
+  if (!isFinite(amount) || amount <= 0) {
+    window.alert('Please enter an amount above zero.');
     return;
   }
 
-  if (action === 'save-extra') {
-    state.extra = Math.max(0, asNumber(document.getElementById('extra-input').value));
-    persist();
-    render(true);
-    return;
+  if (ptEditingId) {
+    const tx = ptState.transactions.find(function (t) { return t.id === ptEditingId; });
+    if (tx) {
+      tx.label = label;
+      tx.category = category;
+      tx.type = PT_TYPES[category] || 'need';
+      tx.date = date;
+      tx.amount = amount;
+    }
+    ptEditingId = null;
+  } else {
+    ptState.transactions.push({
+      id: ptId(),
+      date: date,
+      label: label,
+      category: category,
+      type: PT_TYPES[category] || 'need',
+      amount: amount
+    });
   }
 
-  if (action === 'save-goal') {
-    const goal = state.goals.find((g) => g.id === id);
-    if (!goal) return;
-    goal.saved = Math.max(0, asNumber(document.getElementById(`goal-saved-${id}`).value));
-    goal.monthly = Math.max(0, asNumber(document.getElementById(`goal-monthly-${id}`).value));
-    persist();
-    render(true);
-    return;
-  }
+  ptSave(ptState);
+  ptRender();
+}
 
-  if (action === 'delete-goal') {
-    state.goals = state.goals.filter((g) => g.id !== id);
-    persist();
-    render(true);
-    return;
-  }
+// ---------------------------------------------------------------------
+// Reset + boot. The reset button lives in the page footer (index.html)
+// so it is reachable from every route; it confirms first because it
+// throws away any edits the household made to the demo data.
+// ---------------------------------------------------------------------
 
-  if (action === 'delete-debt') {
-    state.debts = state.debts.filter((d) => d.id !== id);
-    persist();
-    render(true);
-    return;
-  }
+function ptWireReset() {
+  const btn = document.getElementById('reset-demo');
+  if (!btn) return;
+  btn.addEventListener('click', function () {
+    if (window.confirm('Reset everything back to the demo household? Your edits to transactions will be lost.')) {
+      ptState = ptReset();
+      ptEditingId = null;
+      ptFilters.category = 'all';
+      ptFilters.type = 'all';
+      ptRender();
+    }
+  });
+}
 
-  if (action === 'edit-tx') {
-    editingTx = id;
-    render(true);
-    return;
-  }
-
-  if (action === 'cancel-edit') {
-    editingTx = null;
-    render(true);
-    return;
-  }
-
-  if (action === 'delete-tx') {
-    state.transactions = state.transactions.filter((tx) => tx.id !== id);
-    if (editingTx === id) editingTx = null;
-    persist();
-    render(true);
-  }
-});
-
-// ---- tracker filter ---------------------------------------------------------
-
-document.addEventListener('change', (event) => {
-  if (event.target.id === 'tx-filter') {
-    txFilter = event.target.value;
-    render(true);
-  }
-});
-
-render();
+window.addEventListener('hashchange', ptRender);
+ptWireReset();
+ptRender();
